@@ -1,0 +1,264 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<title>植物レンズ — 照準を合わせて名前を表示</title>
+<style>
+  :root{
+    --bg:#0d1512; --ink:#f2efe6; --sub:#9db0a4; --accent:#7bc47f;
+    --panel:rgba(10,20,16,.78); --line:rgba(255,255,255,.12);
+  }
+  *{box-sizing:border-box; -webkit-tap-highlight-color:transparent;}
+  html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);
+    font-family:-apple-system,"Hiragino Kaku Gothic ProN","Yu Gothic",Meiryo,sans-serif;
+    overscroll-behavior:none;}
+  #stage{position:fixed;inset:0;overflow:hidden;background:#000;}
+  video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block;}
+  /* 照準（中央のクロップ枠） */
+  #reticle{position:absolute;left:50%;top:44%;transform:translate(-50%,-50%);
+    width:56vmin;height:56vmin;max-width:340px;max-height:340px;pointer-events:none;
+    border:2px solid rgba(255,255,255,.55);border-radius:22px;
+    box-shadow:0 0 0 100vmax rgba(0,0,0,.28);transition:border-color .25s;}
+  #reticle.hit{border-color:var(--accent);}
+  #reticle .corner{position:absolute;width:22px;height:22px;border:3px solid var(--accent);}
+  #reticle .corner.tl{left:-2px;top:-2px;border-right:none;border-bottom:none;border-radius:22px 0 0 0;}
+  #reticle .corner.tr{right:-2px;top:-2px;border-left:none;border-bottom:none;border-radius:0 22px 0 0;}
+  #reticle .corner.bl{left:-2px;bottom:-2px;border-right:none;border-top:none;border-radius:0 0 0 22px;}
+  #reticle .corner.br{right:-2px;bottom:-2px;border-left:none;border-top:none;border-radius:0 0 22px 0;}
+
+  /* 結果パネル */
+  #panel{position:absolute;left:0;right:0;bottom:0;padding:18px 18px calc(18px + env(safe-area-inset-bottom));
+    background:linear-gradient(to top,var(--panel),rgba(10,20,16,0));backdrop-filter:blur(6px);}
+  #name{font-size:26px;font-weight:800;line-height:1.2;letter-spacing:.01em;min-height:32px;
+    display:flex;align-items:baseline;gap:.5em;flex-wrap:wrap;}
+  #name .ja{color:var(--ink);}
+  #name .idle{color:var(--sub);font-weight:600;font-size:20px;}
+  #sci{font-size:15px;color:var(--sub);font-style:italic;margin-top:2px;min-height:20px;}
+  #bar{height:6px;border-radius:6px;background:rgba(255,255,255,.14);margin-top:12px;overflow:hidden;}
+  #bar > i{display:block;height:100%;width:0%;background:var(--accent);transition:width .3s;}
+  #meta{display:flex;justify-content:space-between;align-items:center;margin-top:8px;
+    font-size:12px;color:var(--sub);}
+  #actions{display:flex;gap:10px;margin-top:14px;}
+  #actions a,#actions button{flex:1;text-align:center;text-decoration:none;
+    padding:12px 0;border-radius:12px;font-size:15px;font-weight:700;border:1px solid var(--line);
+    background:rgba(255,255,255,.06);color:var(--ink);cursor:pointer;}
+  #actions a.primary{background:var(--accent);color:#08120c;border-color:transparent;}
+  #actions a[hidden]{display:none;}
+
+  /* 起動オーバーレイ */
+  #start{position:absolute;inset:0;display:flex;flex-direction:column;
+    align-items:center;justify-content:center;gap:18px;padding:24px;text-align:center;
+    background:radial-gradient(120% 90% at 50% 20%,#16261d,#0a120e);z-index:5;}
+  #start h1{font-size:30px;margin:0;font-weight:800;}
+  #start p{margin:0;color:var(--sub);font-size:15px;line-height:1.7;max-width:22em;}
+  #start button{margin-top:8px;padding:15px 34px;border-radius:14px;border:none;
+    background:var(--accent);color:#08120c;font-size:17px;font-weight:800;cursor:pointer;}
+  #status{position:absolute;top:calc(12px + env(safe-area-inset-top));left:50%;transform:translateX(-50%);
+    background:var(--panel);padding:7px 14px;border-radius:999px;font-size:13px;color:var(--sub);
+    border:1px solid var(--line);white-space:nowrap;}
+  .leaf{font-size:52px;}
+  code{background:rgba(255,255,255,.08);padding:1px 6px;border-radius:5px;font-size:13px;}
+</style>
+</head>
+<body>
+<div id="stage">
+  <video id="video" playsinline muted autoplay></video>
+
+  <div id="reticle">
+    <span class="corner tl"></span><span class="corner tr"></span>
+    <span class="corner bl"></span><span class="corner br"></span>
+  </div>
+
+  <div id="status" hidden></div>
+
+  <div id="panel">
+    <div id="name"><span class="idle">照準を植物に合わせてください</span></div>
+    <div id="sci"></div>
+    <div id="bar"><i></i></div>
+    <div id="meta"><span id="conf"></span><span id="fps"></span></div>
+    <div id="actions">
+      <a id="searchLink" class="primary" href="#" target="_blank" rel="noopener" hidden>🔍 この植物を調べる</a>
+      <button id="flipBtn" type="button">🔄 カメラ切替</button>
+    </div>
+  </div>
+
+  <div id="start">
+    <div class="leaf">🌿</div>
+    <h1>植物レンズ</h1>
+    <p>枠の中に植物を入れると、名前をリアルタイムで表示します。<br>
+       AIは端末内で動くため、写真がどこかに送られることはありません。</p>
+    <button id="startBtn" type="button">カメラを起動</button>
+    <p style="font-size:13px;opacity:.75">※ 学名（2,102種）で表示します。「調べる」で日本語の情報を確認できます。</p>
+  </div>
+</div>
+
+<!-- TensorFlow.js + TFLite ランタイム（初回のみ読込・以後キャッシュ） -->
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs-core@4.22.0/dist/tf-core.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs-backend-cpu@4.22.0/dist/tf-backend-cpu.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs-backend-webgl@4.22.0/dist/tf-backend-webgl.min.js"></script>
+<script src="./wasm/tf-tflite.min.js"></script>
+<script>
+const $ = s => document.querySelector(s);
+const video = $('#video'), reticle = $('#reticle'), statusEl = $('#status');
+const nameEl = $('#name'), sciEl = $('#sci'), barEl = $('#bar > i');
+const confEl = $('#conf'), fpsEl = $('#fps'), searchLink = $('#searchLink');
+
+const THRESHOLD = 0.18;      // これ未満は「不明」扱い
+const INTERVAL  = 650;       // 判定間隔(ms)
+let labels = [];             // id -> 学名
+let model = null, inputSize = 224;
+let facing = 'environment', stream = null, running = false;
+let crop = document.createElement('canvas');
+let cctx = crop.getContext('2d', { willReadFrequently:true });
+
+// 直近の予測を平滑化（ちらつき防止）
+let history = [];
+
+function setStatus(t){ if(t){statusEl.hidden=false; statusEl.textContent=t;} else statusEl.hidden=true; }
+
+// ---- ラベル読み込み（id,name 形式。id順ではないので配列に展開） ----
+async function loadLabels(){
+  const txt = await (await fetch('./labelmap.csv')).text();
+  const rows = txt.split(/\r?\n/); rows.shift(); // ヘッダ除去
+  for(const line of rows){
+    if(!line) continue;
+    const c = line.indexOf(',');
+    const id = parseInt(line.slice(0, c), 10);
+    const name = line.slice(c + 1).trim();
+    if(!Number.isNaN(id)) labels[id] = name;
+  }
+}
+
+// ---- モデル読み込み ----
+async function loadModel(){
+  tflite.setWasmPath('./wasm/');
+  await tf.setBackend('webgl').catch(()=>tf.setBackend('cpu'));
+  await tf.ready();
+  model = await tflite.loadTFLiteModel('./plants_v1.tflite');
+  // モデル自身から入力サイズを取得（ハードコード回避）
+  try{
+    const shp = model.inputs[0].shape; // [1,H,W,3]
+    if(shp && shp.length===4 && shp[1]>0) inputSize = shp[1];
+  }catch(e){}
+  crop.width = crop.height = inputSize;
+}
+
+// ---- カメラ起動 ----
+async function startCamera(){
+  if(stream) stream.getTracks().forEach(t=>t.stop());
+  stream = await navigator.mediaDevices.getUserMedia({
+    video:{ facingMode:{ ideal:facing }, width:{ideal:1280}, height:{ideal:720} }, audio:false
+  });
+  video.srcObject = stream;
+  await video.play();
+}
+
+// ---- 中央正方形をクロップして 224x224 に ----
+function grabCenter(){
+  const vw = video.videoWidth, vh = video.videoHeight;
+  if(!vw || !vh) return false;
+  const side = Math.min(vw, vh);
+  const sx = (vw - side)/2, sy = (vh - side)/2;
+  cctx.drawImage(video, sx, sy, side, side, 0, 0, inputSize, inputSize);
+  return true;
+}
+
+// ---- 1フレーム推論 ----
+async function infer(){
+  if(!grabCenter()) return null;
+  const scores = tf.tidy(()=>{
+    const img = tf.expandDims(tf.browser.fromPixels(crop), 0); // [1,S,S,3] int32
+    return model.predict(img);
+  });
+  const data = await scores.data();
+  scores.dispose();
+  // argmax ＋ 全スコア合計で正規化（このモデルの出力は確率化されていないため）
+  let best = -1, bi = 0, sum = 0;
+  for(let i=0;i<data.length;i++){ const v=data[i]; sum+=v; if(v>best){best=v; bi=i;} }
+  const conf = sum>0 ? best/sum : 0;
+  return { id:bi, name:labels[bi] || `#${bi}`, conf };
+}
+
+// ---- 表示更新（平滑化つき） ----
+function isBackground(name){ return !name || name==='background'; }
+
+function render(pred){
+  // 履歴に積んで多数決＋平均信頼度
+  history.push(pred); if(history.length>4) history.shift();
+
+  // 最頻の id
+  const counts = {};
+  for(const p of history) counts[p.id] = (counts[p.id]||0)+1;
+  let topId = pred.id, topN = 0;
+  for(const k in counts){ if(counts[k]>topN){topN=counts[k]; topId=+k;} }
+  const same = history.filter(p=>p.id===topId);
+  const avgConf = same.reduce((a,b)=>a+b.conf,0)/same.length;
+  const name = labels[topId] || `#${topId}`;
+
+  const hit = !isBackground(name) && avgConf>=THRESHOLD;
+  reticle.classList.toggle('hit', hit);
+  barEl.style.width = Math.min(100, Math.round(avgConf*100)) + '%';
+
+  if(hit){
+    // 学名から属名を抜き出して見出しに
+    nameEl.innerHTML = `<span class="ja">${escapeHtml(prettify(name))}</span>`;
+    sciEl.textContent = name;
+    confEl.textContent = '一致度 ' + Math.round(avgConf*100) + '%';
+    searchLink.hidden = false;
+    searchLink.href = 'https://ja.wikipedia.org/w/index.php?search=' + encodeURIComponent(name);
+  }else{
+    nameEl.innerHTML = `<span class="idle">${isBackground(name)?'植物が見つかりません':'照準を植物に近づけてください'}</span>`;
+    sciEl.textContent = '';
+    confEl.textContent = '';
+    searchLink.hidden = true;
+  }
+}
+
+function prettify(sci){
+  // 学名（属 種）をそのまま大きく。属だけの重複表示を避ける軽整形。
+  return sci;
+}
+function escapeHtml(s){ return s.replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+
+// ---- ループ ----
+async function loop(){
+  if(!running) return;
+  const t0 = performance.now();
+  try{
+    const pred = await infer();
+    if(pred) render(pred);
+  }catch(e){ console.error(e); }
+  const dt = performance.now()-t0;
+  fpsEl.textContent = Math.round(dt) + ' ms/判定';
+  setTimeout(loop, Math.max(0, INTERVAL - dt));
+}
+
+// ---- 起動フロー ----
+async function boot(){
+  $('#start').style.pointerEvents='none';
+  try{
+    setStatus('AIモデルを読み込み中…');
+    await Promise.all([loadLabels(), loadModel()]);
+    setStatus('カメラを起動中…');
+    await startCamera();
+    setStatus(null);
+    $('#start').remove();
+    running = true;
+    loop();
+  }catch(e){
+    console.error(e);
+    setStatus(null);
+    alert('起動に失敗しました：' + e.message + '\n\n・カメラの許可を確認してください\n・https もしくは localhost で開いてください');
+    $('#start').style.pointerEvents='auto';
+  }
+}
+
+$('#startBtn').addEventListener('click', boot);
+$('#flipBtn').addEventListener('click', async ()=>{
+  facing = (facing==='environment') ? 'user' : 'environment';
+  try{ await startCamera(); }catch(e){ alert('カメラ切替に失敗: '+e.message); }
+});
+</script>
+</body>
+</html>
